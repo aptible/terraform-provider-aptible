@@ -594,10 +594,14 @@ func TestAccResourceEndpoint_expectError(t *testing.T) {
 				Config:      testAccAptibleEndpointDisableWeakCiphersOnAlb(),
 				ExpectError: regexp.MustCompile(`(?i)disable_weak_cipher_suites is not supported for alb endpoints`),
 			},
-			// PFS-only-on-ALB violation
+			// PFS/PQ-only-on-ALB violation
 			{
 				Config:      testAccAptibleEndpointPfsSslProtocolOnElb(),
-				ExpectError: regexp.MustCompile(`(?i)pfs cipher suites are only supported on alb endpoints`),
+				ExpectError: regexp.MustCompile(`(?i)is only supported on alb endpoints`),
+			},
+			{
+				Config:      testAccAptibleEndpointPqSslProtocolOnGrpc(),
+				ExpectError: regexp.MustCompile(`(?i)is only supported on alb endpoints`),
 			},
 			{
 				Config:      testAccAptibleEndpointInvalidAppNlbPlatform(),
@@ -1437,6 +1441,21 @@ func testAccAptibleEndpointPfsSslProtocolOnElb() string {
 		default_domain = true
 		platform = "elb"
 		ssl_protocols_override = "TLSv1.2 PFS"
+	}`
+	log.Println("HCL generated: ", output)
+	return output
+}
+
+func testAccAptibleEndpointPqSslProtocolOnGrpc() string {
+	output := `
+	resource "aptible_endpoint" "test" {
+		env_id = -1
+		endpoint_type = "grpc"
+		resource_id = 1
+		resource_type = "app"
+		default_domain = true
+		platform = "elb"
+		ssl_protocols_override = "TLSv1.3 PQ"
 	}`
 	log.Println("HCL generated: ", output)
 	return output
