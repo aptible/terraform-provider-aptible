@@ -173,9 +173,8 @@ func resourceEndpoint() *schema.Resource {
 				Optional: true,
 			},
 			"ssl_protocols_override": {
-				Type:         schema.TypeString,
-				Optional:     true,
-				ValidateFunc: validation.StringInSlice(validSslProtocols, false),
+				Type:     schema.TypeString,
+				Optional: true,
 			},
 			"ssl_ciphers_override": {
 				Type:     schema.TypeString,
@@ -227,7 +226,7 @@ var endpointSettingCategories = map[string][]string{
 	"disable_weak_cipher_suites":  {"elb", "tls", "grpc"},
 }
 
-func resourceEndpointValidate(_ context.Context, diff *schema.ResourceDiff, _ interface{}) error {
+func resourceEndpointValidate(ctx context.Context, diff *schema.ResourceDiff, meta interface{}) error {
 	d := ResourceDiff{ResourceDiff: diff}
 	interfaceContainerPortsSlice := d.Get("container_ports").([]interface{})
 	containerPorts, _ := aptible.MakeInt64Slice(interfaceContainerPortsSlice)
@@ -266,10 +265,28 @@ func resourceEndpointValidate(_ context.Context, diff *schema.ResourceDiff, _ in
 		return multierror.Append(err, categoryErr)
 	}
 
-	// PFS cipher suites are only valid on ALB endpoints
-	if sslProto := d.Get("ssl_protocols_override").(string); strings.Contains(sslProto, "PFS") {
-		if category != "alb" {
-			err = multierror.Append(err, fmt.Errorf("ssl_protocols_override: PFS cipher suites are only supported on ALB endpoints"))
+	if sslProto := d.Get("ssl_protocols_override").(string); sslProto != "" {
+		validProtocols, protoErr := fetchValidSslProtocols(ctx, meta)
+		if protoErr != nil {
+			err = multierror.Append(err, fmt.Errorf("ssl_protocols_override: %w", protoErr))
+		} else {
+			var match *aptibleapi.SslProtocol
+			values := make([]string, 0, len(validProtocols))
+			for i := range validProtocols {
+				values = append(values, validProtocols[i].Value)
+				if validProtocols[i].Value == sslProto {
+					match = &validProtocols[i]
+				}
+			}
+			switch {
+			case match == nil:
+				err = multierror.Append(err, fmt.Errorf("expected ssl_protocols_override to be one of %q, got %s", values, sslProto))
+			case category != "alb" && !match.ElbSupported:
+				// PFS and PQ protocol combinations are only valid on ALB endpoints;
+				// grpc/elb/tls endpoints are backed by an ELB and are limited to the
+				// elb_supported subset reported by the platform.
+				err = multierror.Append(err, fmt.Errorf("ssl_protocols_override: %q is only supported on ALB endpoints", sslProto))
+			}
 		}
 	}
 
@@ -511,7 +528,7 @@ func resourceEndpointCreate(ctx context.Context, d *schema.ResourceData, meta in
 		})
 	}
 
-	payload := aptibleapi.NewCreateOperationRequest("provision")
+	payload := aptibleapi.NewCreateOperationRequest1("provision")
 
 	if settingsMap := buildEndpointSettingsMap(d); len(settingsMap) > 0 {
 		payload.SetSettings(settingsMap)
@@ -519,7 +536,7 @@ func resourceEndpointCreate(ctx context.Context, d *schema.ResourceData, meta in
 
 	operation, _, err := client.OperationsAPI.
 		CreateOperationForVhost(ctx, endpoint.Id).
-		CreateOperationRequest(*payload).
+		CreateOperationRequest1(*payload).
 		Execute()
 	if err != nil {
 		return append(diags, diag.Diagnostic{
@@ -800,13 +817,13 @@ func resourceEndpointUpdate(ctx context.Context, d *schema.ResourceData, meta in
 	}
 
 	if needsDeploy {
-		payload := aptibleapi.NewCreateOperationRequest("provision")
+		payload := aptibleapi.NewCreateOperationRequest1("provision")
 		if len(settingsMap) > 0 {
 			payload.SetSettings(settingsMap)
 		}
 		operation, _, err := client.OperationsAPI.
 			CreateOperationForVhost(ctx, endpointID).
-			CreateOperationRequest(*payload).
+			CreateOperationRequest1(*payload).
 			Execute()
 		if err != nil {
 			return append(diags, diag.Diagnostic{
@@ -869,15 +886,20 @@ var validLbAlgorithms = []string{
 	"weighted_random",
 }
 
-// validSslProtocols lists the exact strings accepted by the platform for
-// ssl_protocols_override. Values containing "PFS" are ALB-only.
-var validSslProtocols = []string{
-	"TLSv1 TLSv1.1 TLSv1.2",
-	"TLSv1 TLSv1.1 TLSv1.2 PFS",
-	"TLSv1.1 TLSv1.2",
-	"TLSv1.1 TLSv1.2 PFS",
-	"TLSv1.2",
-	"TLSv1.2 PFS",
-	"TLSv1.2 PFS TLSv1.3",
-	"TLSv1.3",
+// fetchValidSslProtocols returns the ssl_protocols_override values currently
+// accepted by the platform, as reported by the /ssl_protocols API. Each
+// entry's ElbSupported field indicates whether that value is usable on an
+// ELB-backed endpoint (elb, tls, or grpc) or is ALB-only (e.g. PFS/PQ).
+func fetchValidSslProtocols(ctx context.Context, meta interface{}) ([]aptibleapi.SslProtocol, error) {
+	m, ok := meta.(*providerMetadata)
+	if !ok {
+		return nil, fmt.Errorf("provider not configured")
+	}
+
+	resp, _, err := m.Client.SslProtocolsAPI.ListSslProtocols(m.APIContext(ctx)).Execute()
+	if err != nil {
+		return nil, fmt.Errorf("error fetching valid ssl_protocols_override values: %w", err)
+	}
+
+	return resp.Embedded.SslProtocols, nil
 }
