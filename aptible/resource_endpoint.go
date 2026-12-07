@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -175,6 +176,11 @@ func resourceEndpoint() *schema.Resource {
 			"ssl_protocols_override": {
 				Type:     schema.TypeString,
 				Optional: true,
+				DiffSuppressFunc: func(_ string, oldValue, newValue string, _ *schema.ResourceData) bool {
+					// The platform treats this as an unordered set of
+					// space-delimited protocol/cipher-suite tokens.
+					return normalizeSslProtocols(oldValue) == normalizeSslProtocols(newValue)
+				},
 			},
 			"ssl_ciphers_override": {
 				Type:     schema.TypeString,
@@ -270,11 +276,12 @@ func resourceEndpointValidate(ctx context.Context, diff *schema.ResourceDiff, me
 		if protoErr != nil {
 			err = multierror.Append(err, fmt.Errorf("ssl_protocols_override: %w", protoErr))
 		} else {
+			normalizedSslProto := normalizeSslProtocols(sslProto)
 			var match *aptibleapi.SslProtocol
 			values := make([]string, 0, len(validProtocols))
 			for i := range validProtocols {
 				values = append(values, validProtocols[i].Value)
-				if validProtocols[i].Value == sslProto {
+				if normalizeSslProtocols(validProtocols[i].Value) == normalizedSslProto {
 					match = &validProtocols[i]
 				}
 			}
@@ -884,6 +891,15 @@ var validLbAlgorithms = []string{
 	"round_robin",
 	"least_outstanding_requests",
 	"weighted_random",
+}
+
+// normalizeSslProtocols sorts the space-delimited tokens of an
+// ssl_protocols_override value so that equivalent values (differing only in
+// token order, e.g. "TLSv1.2 PFS" vs "PFS TLSv1.2") compare equal.
+func normalizeSslProtocols(v string) string {
+	fields := strings.Fields(v)
+	sort.Strings(fields)
+	return strings.Join(fields, " ")
 }
 
 // fetchValidSslProtocols returns the ssl_protocols_override values currently
