@@ -157,7 +157,8 @@ for further information about each of these settings.
 - `ssl_protocols_override` - (Optional, HTTPS/TLS/gRPC endpoints only) Specify
   a list of allowed SSL protocols. The set of accepted values is retrieved
   from the platform at plan time; values containing `PFS` or `PQ` are only
-  valid on ALB endpoints.
+  valid on ALB endpoints. The space-delimited tokens may be given in any
+  order.
 - `ssl_ciphers_override` - (Optional, ELB/TLS/gRPC endpoints only) Customize
   the SSL ciphers used by your Endpoint. The value must be a string in the
   format accepted by Nginx's `ssl_ciphers` directive.
